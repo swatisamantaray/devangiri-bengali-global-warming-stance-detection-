@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Climate stance detector</title>
+<style>
+:root{--bg:#f3f6f5;--card:#fff;--ink:#14231f;--mute:#5d6b66;--line:#d5deda;--fav:#1d6b52;--ag:#b23a26;--non:#64706b;--acc:#14231f}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans","Noto Sans Devanagari","Noto Sans Bengali",system-ui,sans-serif}
+main{max-width:860px;margin:0 auto;padding:32px 20px 64px}
+h1{font-size:1.9rem;margin:0 0 4px;letter-spacing:-.01em}
+.sub{color:var(--mute);margin:0 0 24px;max-width:60ch}
+.claim{border-left:4px solid var(--fav);padding:6px 14px;background:#e6efeb;margin-bottom:24px}
+nav{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:20px}
+nav button{background:none;border:0;padding:10px 16px;font:inherit;color:var(--mute);cursor:pointer;border-bottom:3px solid transparent}
+nav button[aria-selected=true]{color:var(--ink);border-color:var(--ink);font-weight:600}
+section{display:none}section.on{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:18px;margin-bottom:16px}
+textarea,input,select{width:100%;font:inherit;padding:10px;border:1px solid var(--line);border-radius:4px;background:#fff;color:var(--ink)}
+textarea{min-height:110px;resize:vertical}
+label{display:block;font-size:.9rem;color:var(--mute);margin:10px 0 4px}
+.row{display:flex;gap:12px;flex-wrap:wrap}.row>*{flex:1;min-width:140px}
+button.go{background:var(--acc);color:#fff;border:0;border-radius:4px;padding:10px 20px;font:inherit;cursor:pointer;margin-top:12px}
+button.go:disabled{opacity:.5;cursor:wait}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid #7bb7a1;outline-offset:2px}
+.verdict{font-size:1.5rem;font-weight:700;margin:0 0 10px}
+.Favour{color:var(--fav)}.Against{color:var(--ag)}.None{color:var(--non)}
+.bar{display:grid;grid-template-columns:70px 1fr 52px;gap:10px;align-items:center;margin:6px 0;font-size:.92rem}
+.bar i{display:block;height:10px;border-radius:2px}
+.bar .t{background:#e4ebe8;border-radius:2px}
+table{border-collapse:collapse;width:100%;font-size:.92rem}
+td,th{border:1px solid var(--line);padding:6px 10px;text-align:center}
+td.l{text-align:left}th{background:#eef3f1;font-weight:600}
+pre{background:#10201b;color:#d8e8e1;padding:14px;border-radius:4px;max-height:320px;overflow:auto;font-size:.82rem;white-space:pre-wrap}
+.err{color:var(--ag);margin-top:10px}.note{color:var(--mute);font-size:.9rem}
+.kpi{display:flex;gap:28px;margin-bottom:12px}.kpi b{display:block;font-size:1.6rem}
+.scroll{overflow-x:auto}
+@media(prefers-reduced-motion:no-preference){.bar i{transition:width .4s}}
+</style></head><body><main>
+<h1>Climate stance detector</h1>
+<p class="sub">Classifies Hindi and Bengali YouTube comments as Favour, Against or None, using IndicBERT you train here.</p>
+<div class="claim">Claim: “Climate change and global warming is a serious concern.”</div>
+
+<nav role="tablist">
+ <button role="tab" aria-selected="true" data-t="try">Try a comment</button>
+ <button role="tab" aria-selected="false" data-t="file">Test a CSV file</button>
+ <button role="tab" aria-selected="false" data-t="train">Train model</button>
+</nav>
+
+<section id="try" class="on">
+ <div class="card">
+  <label for="txt">Comment in Hindi or Bengali</label>
+  <textarea id="txt" lang="hi" placeholder="जलवायु परिवर्तन को गंभीरता से लेना चाहिए।"></textarea>
+  <button class="go" id="b1">Detect stance</button>
+  <div id="r1"></div>
+ </div>
+</section>
+
+<section id="file">
+ <div class="card">
+  <label for="f">CSV with a <code>comment_text</code> column (add <code>label</code> to get scores)</label>
+  <input type="file" id="f" accept=".csv">
+  <button class="go" id="b2">Run predictions</button>
+  <div id="r2"></div>
+ </div>
+</section>
+
+<section id="train">
+ <div class="card">
+  <p class="note" id="ms">Checking model status…</p>
+  <label for="tf">Training data (optional – replaces data/train.csv)</label>
+  <input type="file" id="tf" accept=".csv">
+  <div class="row">
+   <div><label for="mo">Base model</label><select id="mo">
+     <option value="ai4bharat/IndicBERTv2-MLM-only">IndicBERT v2 (recommended)</option>
+     <option value="ai4bharat/indic-bert">IndicBERT v1 (ALBERT)</option></select></div>
+   <div><label for="me">Method</label><select id="me"><option value="1">LoRA (fast, light)</option><option value="0">Full fine-tuning</option></select></div>
+   <div><label for="ep">Epochs</label><input id="ep" type="number" value="6" min="1" max="30"></div>
+   <div><label for="bs">Batch size</label><input id="bs" type="number" value="16" min="2" max="64"></div>
+  </div>
+  <button class="go" id="b3">Start training</button>
+  <div id="r3"></div>
+ </div>
+ <div class="card" id="mc" hidden></div>
+ <pre id="log" hidden></pre>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id), api=async(u,o)=>{const r=await fetch(u,o);const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.detail||"Request failed");return j};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{
+ document.querySelectorAll("nav button").forEach(x=>x.setAttribute("aria-selected",x===b));
+ document.querySelectorAll("section").forEach(s=>s.classList.toggle("on",s.id===b.dataset.t));
+ if(b.dataset.t==="train")refresh();});
+const wrap=(id,fn)=>async()=>{const b=$("b"+id.slice(1)),o=$(id);b.disabled=true;o.innerHTML="";try{await fn(o)}catch(e){o.innerHTML=`<p class="err">${esc(e.message)}</p>`}b.disabled=false};
+const pct=x=>(x*100).toFixed(1)+"%";
+
+function matrix(m){const L=m.labels;return `<div class="scroll"><table><tr><th>Actual ↓ / Predicted →</th>${L.map(l=>`<th>${l}</th>`).join("")}</tr>`+
+ m.confusion_matrix.map((r,i)=>`<tr><th>${L[i]}</th>${r.map((v,j)=>`<td ${i===j?'style="background:#e1efe9;font-weight:700"':""}>${v}</td>`).join("")}</tr>`).join("")+`</table></div>`}
+function scores(m){const L=m.labels;return `<div class="kpi"><div><b>${m.macro_f1.toFixed(3)}</b>Macro F1</div><div><b>${pct(m.accuracy)}</b>Accuracy</div></div>`+matrix(m)+
+ `<div class="scroll" style="margin-top:12px"><table><tr><th></th><th>Precision</th><th>Recall</th><th>F1</th></tr>`+
+ L.map(l=>{const r=m.report[l];return `<tr><td class="l">${l}</td><td>${r.precision.toFixed(3)}</td><td>${r.recall.toFixed(3)}</td><td>${r["f1-score"].toFixed(3)}</td></tr>`}).join("")+`</table></div>`}
+
+$("b1").onclick=wrap("r1",async o=>{
+ const r=await api("/api/predict",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({text:$("txt").value})});
+ o.innerHTML=`<p class="verdict ${r.label}">${r.label}</p>`+Object.entries(r.scores).map(([k,v])=>
+  `<div class="bar"><span>${k}</span><span class="t"><i class="${k}" style="width:${v*100}%;background:currentColor"></i></span><span>${pct(v)}</span></div>`).join("")});
+
+$("b2").onclick=wrap("r2",async o=>{
+ const f=$("f").files[0];if(!f)throw new Error("Choose a CSV file first.");
+ const fd=new FormData();fd.append("file",f);
+ const r=await api("/api/predict-file",{method:"POST",body:fd});
+ const url=URL.createObjectURL(new Blob([r.csv],{type:"text/csv"}));
+ o.innerHTML=`<p>Predicted ${r.n} comments. <a href="${url}" download="predictions.csv">Download predictions.csv</a></p>`+(r.metrics?scores(r.metrics):'<p class="note">No label column found, so no scores. Add one to see Macro F1.</p>')+
+  `<div class="scroll"><table style="margin-top:12px"><tr><th>ID</th><th>Comment</th><th>Prediction</th></tr>`+
+  r.preview.map(p=>`<tr><td>${esc(p.id)}</td><td class="l">${esc(p.text)}</td><td class="${p.label}">${p.label}</td></tr>`).join("")+`</table></div>`+(r.n>100?'<p class="note">Showing the first 100 rows. The download has all of them.</p>':"")});
+
+let poll=null;
+async function refresh(){
+ const s=await api("/api/status");
+ $("ms").textContent=s.training?"Training in progress…":s.model_ready?"A trained model is loaded and ready.":"No trained model yet. Start training below.";
+ if(s.metrics){$("mc").hidden=false;$("mc").innerHTML=`<b>Held-out test results</b> <span class="note">(${s.metrics.lora?"LoRA":"full fine-tune"}, ${s.metrics.n_test} unseen comments)</span>`+scores(s.metrics)}
+ if(s.training&&!poll)startPoll();
+}
+function startPoll(){poll=setInterval(async()=>{const l=await api("/api/train-log");const p=$("log");p.hidden=false;p.textContent=l.log.join("\n");p.scrollTop=p.scrollHeight;
+ if(!l.running){clearInterval(poll);poll=null;if(l.error)$("r3").innerHTML=`<p class="err">${esc(l.error)}</p>`;refresh()}},2000)}
+$("b3").onclick=wrap("r3",async o=>{
+ const tf=$("tf").files[0];if(tf){const fd=new FormData();fd.append("file",tf);await api("/api/upload-train",{method:"POST",body:fd})}
+ await api("/api/train",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model:$("mo").value,lora:$("me").value==="1",epochs:+$("ep").value,batch:+$("bs").value})});
+ o.innerHTML='<p class="note">Training started. Progress appears below.</p>';startPoll()});
+refresh();
+</script></body></html>
