@@ -40,3 +40,16 @@ Useful flags: `--model ai4bharat/indic-bert`, `--epochs 8`, `--lr 2e-4`, `--r 16
   Scores on a split of this data will look near-perfect and **will not reflect real YouTube comments** in the hidden test set.
 * To generalise: add data augmentation, external Hindi/Bengali stance or sentiment data, try an ensemble (IndicBERT + MuRIL + XLM-R), and add an XAI step (e.g. LIME/SHAP) for bonus marks.
 * Declare IndicBERT / LoRA (PEFT) / any LLM used in the submission, as required.
+## Trained model
+The trained model is hosted on Hugging Face: https://huggingface.co/swatisw/stance-indicbert
+
+To use it without retraining, download it into `artifacts/model`:
+
+```bash
+python -c "from huggingface_hub import snapshot_download; snapshot_download('swatisw/stance-indicbert', local_dir='artifacts/model')"
+```
+
+Then run `python -m uvicorn app:app --port 8000` or `python predict.py test.csv predictions.csv`.
+
+## Tools used
+IndicBERT v2 (ai4bharat/IndicBERTv2-MLM-only), LoRA via PEFT, Hugging Face Transformers, PyTorch, scikit-learn, FastAPI.
