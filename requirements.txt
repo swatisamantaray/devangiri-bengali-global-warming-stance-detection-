@@ -10,3 +10,4 @@ sentencepiece==0.2.3
 safetensors==0.8.0
 gradio>=6.0
 huggingface_hub
+spaces

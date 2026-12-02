@@ -1,5 +1,8 @@
 
-"""Gradio app for Hindi/Bengali Climate Stance Detection."""
+"""Gradio app for Hindi/Bengali Climate Stance Detection on ZeroGPU."""
+
+# IMPORTANT: import spaces before infer, which imports PyTorch.
+import spaces
 
 import os
 import tempfile
@@ -17,7 +20,7 @@ HF_TOKEN = os.getenv("HF_TOKEN")
 
 
 def load_classifier():
-    """Load an existing local model or download it from Hugging Face."""
+    """Load the existing trained model."""
 
     if MODEL_DIR and Path(MODEL_DIR).is_dir():
         model_path = MODEL_DIR
@@ -30,16 +33,21 @@ def load_classifier():
     return Classifier(model_path)
 
 
-# Load the trained model once when the application starts.
+# Load model at startup. ZeroGPU manages its CUDA placement.
 try:
     clf = load_classifier()
     MODEL_STATUS = f"Model loaded successfully: {MODEL_REPO}"
+    print(MODEL_STATUS, flush=True)
+
 except Exception as exc:
     clf = None
-    MODEL_STATUS = f"Model failed to load: {type(exc).__name__}: {exc}"
+    MODEL_STATUS = (
+        f"Model failed to load: {type(exc).__name__}: {exc}"
+    )
     print(MODEL_STATUS, flush=True)
 
 
+@spaces.GPU(duration=30)
 def predict_text(text):
     if clf is None:
         raise gr.Error(MODEL_STATUS)
@@ -61,6 +69,7 @@ def predict_text(text):
     return result["label"], score_table
 
 
+@spaces.GPU(duration=60)
 def predict_csv(file):
     if clf is None:
         raise gr.Error(MODEL_STATUS)
@@ -68,11 +77,9 @@ def predict_csv(file):
     if file is None:
         raise gr.Error("Please upload a CSV file.")
 
-    input_path = str(file)
-
     try:
         df = pd.read_csv(
-            input_path,
+            str(file),
             keep_default_na=False,
             encoding="utf-8-sig"
         )
@@ -80,29 +87,42 @@ def predict_csv(file):
         raise gr.Error(f"Could not read CSV: {exc}")
 
     text_col = next(
-        (c for c in ["comment_text", "text", "comment", "Comment"]
-         if c in df.columns),
+        (
+            c for c in ["comment_text", "text", "comment", "Comment"]
+            if c in df.columns
+        ),
         None
     )
 
     if text_col is None:
         raise gr.Error(
-            "CSV must contain comment_text, text, comment, or Comment column."
+            "CSV must contain comment_text, text, comment, or Comment."
         )
 
     id_col = next(
-        (c for c in ["comment_id", "ID", "id", "Id"]
-         if c in df.columns),
+        (
+            c for c in ["comment_id", "ID", "id", "Id"]
+            if c in df.columns
+        ),
         None
     )
 
     comments = df[text_col].astype(str).tolist()
+
+    if not comments:
+        raise gr.Error("The uploaded CSV contains no comments.")
+
     predictions = clf.predict(comments)
 
     output = pd.DataFrame({
-        "ID": df[id_col].astype(str) if id_col else range(len(df)),
+        "ID": (
+            df[id_col].astype(str)
+            if id_col else range(len(df))
+        ),
         "Comment": comments,
-        "Predicted Label": [p["label"] for p in predictions],
+        "Predicted Label": [
+            p["label"] for p in predictions
+        ],
         "Confidence": [
             max(p["scores"].values()) for p in predictions
         ]
@@ -110,29 +130,31 @@ def predict_csv(file):
 
     for label in clf.labels:
         output[f"{label} Score"] = [
-            p["scores"].get(label, 0.0) for p in predictions
+            p["scores"].get(label, 0.0)
+            for p in predictions
         ]
 
-    output_path = (
-        Path(tempfile.gettempdir()) / "stance_predictions.csv"
-    )
-
-    output.to_csv(
-        output_path,
-        index=False,
-        encoding="utf-8-sig"
-    )
+    # Unique file per request to avoid overwriting other users' results.
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        suffix=".csv",
+        prefix="stance_predictions_",
+        delete=False,
+        encoding="utf-8-sig",
+        newline=""
+    ) as temp_file:
+        output.to_csv(temp_file.name, index=False)
+        output_path = temp_file.name
 
     return (
         output.head(100),
-        str(output_path),
-        f"Predicted {len(output)} comments. Showing up to 100 rows."
+        output_path,
+        f"Predicted {len(output)} comments successfully."
     )
 
 
 with gr.Blocks(
-    title="Hindi & Bengali Climate Stance Detector",
-    theme=gr.themes.Soft()
+    title="Hindi & Bengali Climate Stance Detector"
 ) as demo:
 
     gr.Markdown(
@@ -147,7 +169,10 @@ with gr.Blocks(
 
         comment_input = gr.Textbox(
             label="Enter a Hindi or Bengali comment",
-            placeholder="अपनी टिप्पणी यहाँ लिखें / আপনার মন্তব্য এখানে লিখুন",
+            placeholder=(
+                "अपनी टिप्पणी यहाँ लिखें / "
+                "আপনার মন্তব্য এখানে লিখুন"
+            ),
             lines=4
         )
 
@@ -167,7 +192,7 @@ with gr.Blocks(
         )
 
         predict_button.click(
-            predict_text,
+            fn=predict_text,
             inputs=comment_input,
             outputs=[predicted_label, confidence_table]
         )
@@ -206,7 +231,7 @@ with gr.Blocks(
         )
 
         csv_button.click(
-            predict_csv,
+            fn=predict_csv,
             inputs=csv_input,
             outputs=[csv_preview, csv_download, csv_status]
         )
@@ -222,5 +247,6 @@ with gr.Blocks(
 if __name__ == "__main__":
     demo.launch(
         server_name="0.0.0.0",
-        server_port=int(os.getenv("PORT", "7860"))
+        server_port=int(os.getenv("PORT", "7860")),
+        theme=gr.themes.Soft()
     )
