@@ -1,209 +1,226 @@
 
-"""Backend: python -m uvicorn app:app --port 8000"""
+"""Gradio app for Hindi/Bengali Climate Stance Detection."""
 
-import io, json, os, subprocess, sys, threading
+import os
+import tempfile
+from pathlib import Path
+
+import gradio as gr
 import pandas as pd
-from fastapi import FastAPI, UploadFile, File, HTTPException
-from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
-from sklearn.metrics import f1_score, accuracy_score, confusion_matrix, classification_report
+from huggingface_hub import snapshot_download
 
-MODEL_DIR, METRICS = "artifacts/model", "artifacts/metrics.json"
-app = FastAPI(title="Climate stance detector")
-state = {"clf": None, "running": False, "log": [], "error": None}
-lock = threading.Lock()
+from infer import Classifier
+
+MODEL_REPO = os.getenv("MODEL_REPO", "swatisw/stance-indicbert")
+MODEL_DIR = os.getenv("MODEL_DIR", "")
+HF_TOKEN = os.getenv("HF_TOKEN")
 
 
-def load_model():
-    if os.path.isdir(MODEL_DIR):
-        from infer import Classifier
-        state["clf"] = Classifier(MODEL_DIR)
+def load_classifier():
+    """Load an existing local model or download it from Hugging Face."""
 
-
-load_model()
-
-
-def read_csv(raw: bytes) -> pd.DataFrame:
-    return pd.read_csv(io.BytesIO(raw), keep_default_na=False, encoding="utf-8-sig")
-
-
-class Text(BaseModel):
-    text: str
-
-
-class TrainCfg(BaseModel):
-    model: str = "ai4bharat/IndicBERTv2-MLM-only"
-    epochs: int = 6
-    batch: int = 16
-    lora: bool = True
-    lr: float | None = None
-
-
-@app.get("/api/status")
-def status():
-    m = json.load(open(METRICS)) if os.path.exists(METRICS) else None
-    return {
-        "model_ready": state["clf"] is not None,
-        "training": state["running"],
-        "metrics": m
-    }
-
-
-@app.post("/api/predict")
-def predict(t: Text):
-    if not state["clf"]:
-        raise HTTPException(409, "No trained model yet. Train one in the Train tab.")
-    if not t.text.strip():
-        raise HTTPException(400, "Enter a comment first.")
-    return state["clf"].predict([t.text])[0]
-
-
-@app.post("/api/predict-file")
-async def predict_file(file: UploadFile = File(...)):
-    if not state["clf"]:
-        raise HTTPException(409, "No trained model yet. Train one in the Train tab.")
-
-    df = read_csv(await file.read())
-
-    tcol = next(
-        (c for c in ["comment_text", "text", "comment", "Comment"] if c in df.columns),
-        None
-    )
-
-    if not tcol:
-        raise HTTPException(400, "CSV needs a comment_text (or text) column.")
-
-    icol = next(
-        (c for c in ["comment_id", "ID", "id", "Id"] if c in df.columns),
-        None
-    )
-
-    preds = state["clf"].predict(df[tcol].tolist())
-
-    out = pd.DataFrame({
-        "ID": df[icol] if icol else range(len(df)),
-        "Predicted Label": [p["label"] for p in preds]
-    })
-
-    res = {
-        "n": len(df),
-        "csv": out.to_csv(index=False),
-        "preview": [
-            {"id": str(i), "text": t, "label": p["label"]}
-            for i, t, p in zip(out["ID"][:100], df[tcol][:100], preds)
-        ]
-    }
-
-    lcol = next((c for c in ["label", "Label"] if c in df.columns), None)
-
-    if lcol:
-        labs = state["clf"].labels
-        norm = {l.lower(): l for l in labs}
-
-        y = (
-            df[lcol]
-            .astype(str)
-            .str.strip()
-            .str.lower()
-            .replace({"neutral": "none"})
-            .map(norm)
+    if MODEL_DIR and Path(MODEL_DIR).is_dir():
+        model_path = MODEL_DIR
+    else:
+        model_path = snapshot_download(
+            repo_id=MODEL_REPO,
+            token=HF_TOKEN
         )
 
-        ok = y.notna()
-        yp = out["Predicted Label"][ok]
+    return Classifier(model_path)
 
-        res["metrics"] = {
-            "labels": labs,
-            "macro_f1": f1_score(y[ok], yp, average="macro"),
-            "accuracy": accuracy_score(y[ok], yp),
-            "confusion_matrix": confusion_matrix(y[ok], yp, labels=labs).tolist(),
-            "report": classification_report(
-                y[ok], yp,
-                labels=labs,
-                output_dict=True,
-                zero_division=0
-            )
+
+# Load the trained model once when the application starts.
+try:
+    clf = load_classifier()
+    MODEL_STATUS = f"Model loaded successfully: {MODEL_REPO}"
+except Exception as exc:
+    clf = None
+    MODEL_STATUS = f"Model failed to load: {type(exc).__name__}: {exc}"
+    print(MODEL_STATUS, flush=True)
+
+
+def predict_text(text):
+    if clf is None:
+        raise gr.Error(MODEL_STATUS)
+
+    if not text or not text.strip():
+        raise gr.Error("Please enter a Hindi or Bengali comment.")
+
+    result = clf.predict([text])[0]
+    scores = result["scores"]
+
+    score_table = pd.DataFrame([
+        {
+            "Label": label,
+            "Confidence": round(float(score), 4)
         }
+        for label, score in scores.items()
+    ]).sort_values("Confidence", ascending=False)
 
-    return res
-
-
-@app.post("/api/upload-train")
-async def upload_train(file: UploadFile = File(...)):
-    df = read_csv(await file.read())
-
-    if not {"comment_text", "label", "language"} <= set(df.columns):
-        raise HTTPException(
-            400,
-            "Training CSV needs columns: comment_text, label, language."
-        )
-
-    df.to_csv("data/train.csv", index=False)
-    return {"rows": len(df)}
+    return result["label"], score_table
 
 
-def run_training(cfg: TrainCfg):
-    cmd = [
-        sys.executable, "-u", "train.py",
-        "--model", cfg.model,
-        "--epochs", str(cfg.epochs),
-        "--batch", str(cfg.batch)
-    ] + (["--lora"] if cfg.lora else []) + (
-        ["--lr", str(cfg.lr)] if cfg.lr else []
-    )
+def predict_csv(file):
+    if clf is None:
+        raise gr.Error(MODEL_STATUS)
+
+    if file is None:
+        raise gr.Error("Please upload a CSV file.")
+
+    input_path = str(file)
 
     try:
-        pr = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True
+        df = pd.read_csv(
+            input_path,
+            keep_default_na=False,
+            encoding="utf-8-sig"
+        )
+    except Exception as exc:
+        raise gr.Error(f"Could not read CSV: {exc}")
+
+    text_col = next(
+        (c for c in ["comment_text", "text", "comment", "Comment"]
+         if c in df.columns),
+        None
+    )
+
+    if text_col is None:
+        raise gr.Error(
+            "CSV must contain comment_text, text, comment, or Comment column."
         )
 
-        for line in pr.stdout:
-            state["log"].append(line.rstrip())
+    id_col = next(
+        (c for c in ["comment_id", "ID", "id", "Id"]
+         if c in df.columns),
+        None
+    )
 
-        pr.wait()
+    comments = df[text_col].astype(str).tolist()
+    predictions = clf.predict(comments)
 
-        if pr.returncode == 0:
-            load_model()
-        else:
-            state["error"] = "Training failed. See the log."
+    output = pd.DataFrame({
+        "ID": df[id_col].astype(str) if id_col else range(len(df)),
+        "Comment": comments,
+        "Predicted Label": [p["label"] for p in predictions],
+        "Confidence": [
+            max(p["scores"].values()) for p in predictions
+        ]
+    })
 
-    finally:
-        state["running"] = False
+    for label in clf.labels:
+        output[f"{label} Score"] = [
+            p["scores"].get(label, 0.0) for p in predictions
+        ]
 
+    output_path = (
+        Path(tempfile.gettempdir()) / "stance_predictions.csv"
+    )
 
-@app.post("/api/train")
-def train(cfg: TrainCfg):
-    with lock:
-        if state["running"]:
-            raise HTTPException(409, "Training is already running.")
+    output.to_csv(
+        output_path,
+        index=False,
+        encoding="utf-8-sig"
+    )
 
-        state.update(running=True, log=[], error=None)
-
-    threading.Thread(
-        target=run_training,
-        args=(cfg,),
-        daemon=True
-    ).start()
-
-    return {"started": True}
-
-
-@app.get("/api/train-log")
-def train_log():
-    return {
-        "running": state["running"],
-        "error": state["error"],
-        "log": state["log"][-200:]
-    }
-
-
-@app.get("/")
-def index():
-    return FileResponse("static/index.html")
+    return (
+        output.head(100),
+        str(output_path),
+        f"Predicted {len(output)} comments. Showing up to 100 rows."
+    )
 
 
-app.mount("/static", StaticFiles(directory="static"), name="static")
+with gr.Blocks(
+    title="Hindi & Bengali Climate Stance Detector",
+    theme=gr.themes.Soft()
+) as demo:
+
+    gr.Markdown(
+        "# Hindi & Bengali Climate Stance Detector\n"
+        "Classifies comments about climate change and global warming "
+        "into **Favour**, **Against**, or **None**."
+    )
+
+    gr.Markdown(f"**Model Status:** {MODEL_STATUS}")
+
+    with gr.Tab("Single Comment"):
+
+        comment_input = gr.Textbox(
+            label="Enter a Hindi or Bengali comment",
+            placeholder="अपनी टिप्पणी यहाँ लिखें / আপনার মন্তব্য এখানে লিখুন",
+            lines=4
+        )
+
+        predict_button = gr.Button(
+            "Predict Stance",
+            variant="primary"
+        )
+
+        predicted_label = gr.Textbox(
+            label="Predicted Stance",
+            interactive=False
+        )
+
+        confidence_table = gr.Dataframe(
+            label="Confidence Scores",
+            interactive=False
+        )
+
+        predict_button.click(
+            predict_text,
+            inputs=comment_input,
+            outputs=[predicted_label, confidence_table]
+        )
+
+    with gr.Tab("CSV Batch Prediction"):
+
+        gr.Markdown(
+            "Upload a CSV containing a comment column named "
+            "`comment_text`, `text`, `comment`, or `Comment`. "
+            "An ID column is optional."
+        )
+
+        csv_input = gr.File(
+            label="Upload CSV",
+            file_types=[".csv"],
+            type="filepath"
+        )
+
+        csv_button = gr.Button(
+            "Predict CSV",
+            variant="primary"
+        )
+
+        csv_preview = gr.Dataframe(
+            label="Prediction Preview (First 100 Rows)",
+            interactive=False
+        )
+
+        csv_download = gr.File(
+            label="Download Complete Predictions"
+        )
+
+        csv_status = gr.Textbox(
+            label="Status",
+            interactive=False
+        )
+
+        csv_button.click(
+            predict_csv,
+            inputs=csv_input,
+            outputs=[csv_preview, csv_download, csv_status]
+        )
+
+    gr.Markdown(
+        "---\n"
+        "**Model:** `swatisw/stance-indicbert`  \n"
+        "**Base Model:** IndicBERT v2  \n"
+        "**Classes:** Favour / Against / None"
+    )
+
+
+if __name__ == "__main__":
+    demo.launch(
+        server_name="0.0.0.0",
+        server_port=int(os.getenv("PORT", "7860"))
+    )
