@@ -1,5 +1,4 @@
 
-torch==2.14.1
 transformers==5.20.2
 peft==0.21.3
 accelerate==1.15.0
@@ -8,6 +7,5 @@ pandas==2.3.3
 numpy==2.2.6
 sentencepiece==0.2.3
 safetensors==0.8.0
-gradio>=6.0
 huggingface_hub
 spaces

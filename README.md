@@ -53,3 +53,14 @@ Then run `python -m uvicorn app:app --port 8000` or `python predict.py test.csv 
 
 ## Tools used
 IndicBERT v2 (ai4bharat/IndicBERTv2-MLM-only), LoRA via PEFT, Hugging Face Transformers, PyTorch, scikit-learn, FastAPI.
+
+---
+title: Climate Stance Detector
+emoji: 🌍
+colorFrom: blue
+colorTo: green
+sdk: gradio
+app_file: app.py
+python_version: "3.10"
+startup_duration_timeout: 1h
+---
